@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-esp — EFI System Partition manager.
 //!
 //! Detects the ESP via /sys/firmware/efi/efivars Boot#### entries or
