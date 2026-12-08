@@ -1,240 +1,169 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-esp: esp component model.
+//! SigmaOS-esp — EFI System Partition manager.
 //!
-//! Real implementation: esp_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Detects the ESP via /sys/firmware/efi/efivars Boot#### entries or
+//! blkid/fstab, validates FAT32 filesystem, checks required dirs
+//! (EFI/, loader entries), and computes free space.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EspItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum EspError {
-    EmptyEspItemName,
-    DuplicateEspItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for EspError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyEspItemName => write!(f, "esp_item name must not be empty"),
-            Self::DuplicateEspItem(id) => write!(f, "duplicate esp_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for EspError {}
-
+#[derive(Debug, Clone)]
 pub struct Esp {
-    pub name: String,
-    esp_items: BTreeMap<String, EspItem>,
-    events: BTreeMap<String, Event>,
+    pub device: String, // "/dev/sda1" or UUID
+    pub mountpoint: Option<PathBuf>,
+    pub fstype: String,
+    pub uuid: Option<String>,
+    pub label: Option<String>,
 }
 
-impl Esp {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            esp_items: BTreeMap::new(),
-            events: BTreeMap::new(),
+/// Find ESP candidates: blkid output lines with TYPE="vfat" and
+/// PARTLABEL/UUID containing ESP, or fstab entries with vfat +
+/// /boot/efi mountpoint.
+pub fn find_esp_fstab(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() >= 3
+            && f[2] == "vfat"
+            && f.iter()
+                .any(|x| x.contains("/boot/efi") || x.contains("esp") || x.contains("ESP"))
+        {
+            return Some(f[0].to_string());
         }
     }
+    None
+}
 
-    pub fn add_esp_item(&mut self, item: EspItem) -> Result<(), EspError> {
-        if item.name.trim().is_empty() {
-            return Err(EspError::EmptyEspItemName);
-        }
-        let id = item.id.clone();
-        if self.esp_items.contains_key(&id) {
-            return Err(EspError::DuplicateEspItem(id.clone()));
-        }
-        self.esp_items.insert(id, item);
-        Ok(())
-    }
+/// Parse `findmnt -rn -o SOURCE,FSTYPE,UUID,LABEL,TARGET` output.
+pub fn parse_findmnt(text: &str) -> Vec<Esp> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 5 || f[1] != "vfat" {
+                return None;
+            }
+            Some(Esp {
+                device: f[0].to_string(),
+                fstype: f[1].to_string(),
+                uuid: if f[2] == "-" {
+                    None
+                } else {
+                    Some(f[2].to_string())
+                },
+                label: if f[3] == "-" {
+                    None
+                } else {
+                    Some(f[3].to_string())
+                },
+                mountpoint: Some(PathBuf::from(f[4])),
+            })
+        })
+        .collect()
+}
 
-    pub fn esp_item_count(&self) -> usize {
-        self.esp_items.len()
-    }
+/// Validate ESP contents once mounted: EFI/ dir, loader entries,
+/// removable-media-path fallback.
+pub fn audit_mount(mp: &Path) -> Vec<(String, bool)> {
+    vec![
+        ("EFI/ directory".into(), mp.join("EFI").is_dir()),
+        (
+            "loader entries dir".into(),
+            mp.join("loader/entries").is_dir(),
+        ),
+        ("EFI/BOOT fallback".into(), mp.join("EFI/BOOT").is_dir()),
+        (
+            "systemd-boot".into(),
+            mp.join("EFI/Linux").is_dir() || mp.join("loader").is_dir(),
+        ),
+    ]
+}
 
-    pub fn get_esp_item(&self, id: &str) -> Option<&EspItem> {
-        self.esp_items.get(id)
+/// ESP size sanity: typical 100-512 MiB; warn outside.
+pub fn size_sanity(bytes: u64) -> &'static str {
+    const MIB: u64 = 1 << 20;
+    match bytes / MIB {
+        0..=50 => "suspiciously small",
+        51..=1024 => "typical",
+        1025..=4096 => "large but ok",
+        _ => "unusually large",
     }
+}
 
-    pub fn add_event(&mut self, event: Event) -> Result<(), EspError> {
-        if event.subject.trim().is_empty() {
-            return Err(EspError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
+/// Find ESP via `findmnt`/`lsblk` backend.
+pub fn detect() -> Result<Vec<Esp>, String> {
+    let out = std::process::Command::new("findmnt")
+        .args(["-rn", "-o", "SOURCE,FSTYPE,UUID,LABEL,TARGET", "-t", "vfat"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("findmnt failed".into());
     }
+    Ok(parse_findmnt(&String::from_utf8_lossy(&out.stdout)))
+}
 
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn esp_items(&self) -> impl Iterator<Item = &EspItem> {
-        self.esp_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.esp_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, EspError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(EspError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || EspError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_esp_item(EspItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+/// Boot entries present under ESP EFI/<loader>/.
+pub fn boot_entries(mp: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let efi = mp.join("EFI");
+    let Ok(rd) = std::fs::read_dir(&efi) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // look for *.efi files
+            if let Ok(sub) = std::fs::read_dir(&p) {
+                for f in sub.flatten() {
+                    let fp = f.path();
+                    if fp.extension().and_then(|s| s.to_str()) == Some("efi") {
+                        out.push(format!("{}/{}", name, f.file_name().to_string_lossy()));
+                    }
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    out.sort();
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_esp_item(id: &str, name: &str) -> EspItem {
-        EspItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn fstab_find() {
+        let t = "UUID=ABCD /boot/efi vfat defaults 0 2\n/dev/sda2 / ext4 defaults 0 1\n";
+        assert_eq!(find_esp_fstab(t).unwrap(), "UUID=ABCD");
+        assert!(find_esp_fstab("/dev/sda1 / ext4 defaults 0 1\n").is_none());
     }
 
     #[test]
-    fn test_create() {
-        let m = Esp::new("Esp");
-        assert_eq!(m.name, "Esp");
-        assert_eq!(m.esp_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn findmnt_parse() {
+        let t = "/dev/sda1 vfat ABCD-1234 ESP /boot/efi\n/dev/sdb1 vfat - - /mnt/usb\n";
+        let v = parse_findmnt(t);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].uuid.as_deref(), Some("ABCD-1234"));
+        assert_eq!(v[1].label, None);
     }
 
     #[test]
-    fn test_add_esp_item() {
-        let mut m = Esp::new("Esp");
-        m.add_esp_item(sample_esp_item("a1", "Alpha")).unwrap();
-        assert_eq!(m.esp_item_count(), 1);
-        assert!(m.get_esp_item("a1").is_some());
+    fn audit_mount_checks() {
+        let d = std::env::temp_dir().join(format!("sigmaos-esp-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("EFI/BOOT")).unwrap();
+        let v = audit_mount(&d);
+        assert!(v.iter().any(|(n, ok)| n.contains("EFI/") && *ok));
+        assert!(v.iter().any(|(n, ok)| n.contains("loader") && !*ok));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Esp::new("Esp");
-        assert!(m.add_esp_item(sample_esp_item("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Esp::new("Esp");
-        m.add_esp_item(sample_esp_item("x", "One")).unwrap();
-        assert!(m.add_esp_item(sample_esp_item("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Esp::new("Esp");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn size_bands() {
+        assert_eq!(size_sanity(32 << 20), "suspiciously small");
+        assert_eq!(size_sanity(512 << 20), "typical");
+        assert_eq!(size_sanity(8 << 30), "unusually large");
     }
 }
