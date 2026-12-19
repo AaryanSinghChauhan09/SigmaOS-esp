@@ -1,6 +1,6 @@
 ---
 name: sigmaos-esp-maintenance
-description: Maintain SigmaOS-esp (system): esp component
+description: "Maintain SigmaOS-esp (system): esp component"
 ---
 
 # SigmaOS-esp Maintenance & Parity Skill
