@@ -4,7 +4,7 @@ esp component
 
 ## Overview
 
-`SigmaOS-esp` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-esp` — EFI System Partition manager. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
