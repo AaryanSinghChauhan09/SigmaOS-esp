@@ -3,7 +3,7 @@ name = "SigmaOS-esp"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "esp component"
+description = "SigmaOS-esp — Boot component for SigmaOS."
 upstream = []
 
 [contract]
