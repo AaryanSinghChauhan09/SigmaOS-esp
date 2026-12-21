@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** esp component
+- **Description:** EFI System Partition manager
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-esp` · Version `0.1.0` · Kind `boot` · Category `Boot`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
