@@ -3,7 +3,7 @@ name = "SigmaOS-esp"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "SigmaOS-esp — Boot component for SigmaOS."
+description = "EFI System Partition manager"
 upstream = []
 
 [contract]
