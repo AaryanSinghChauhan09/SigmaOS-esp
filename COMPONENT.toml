@@ -7,7 +7,7 @@ description = "EFI System Partition manager"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-esp"]
 depends_on = []
 
 [maturity]
