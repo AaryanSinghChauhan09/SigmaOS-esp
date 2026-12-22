@@ -4,7 +4,7 @@ esp component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-esp`
 - **Maturity:** Implemented
 - **Language:** rust
 
