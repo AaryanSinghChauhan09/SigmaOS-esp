@@ -1,6 +1,6 @@
 # SigmaOS-esp
 
-- **Description:** SigmaOS-esp — Boot component for SigmaOS.
+- **Description:** EFI System Partition manager
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~249 non-empty LOC
 - **Tests:** `tests/` present
