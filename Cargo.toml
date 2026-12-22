@@ -3,7 +3,7 @@ name = "SigmaOS-esp"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS esp component - boot"
+description = "EFI System Partition manager"
 
 [lib]
 name = "esp"
