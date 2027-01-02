@@ -1,6 +1,7 @@
 ## SigmaOS-esp
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-esp — Development Plan
 - [esp_Wiki](esp_Wiki.md) — SigmaOS-esp Component Wiki
 
 ## Fleet
